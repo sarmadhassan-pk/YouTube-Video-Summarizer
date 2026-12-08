@@ -1,7 +1,8 @@
+
+import re
 import streamlit as st
 from groq import Groq
 from youtube_transcript_api import YouTubeTranscriptApi
-import re
 
 # Page configuration
 st.set_page_config(
@@ -11,169 +12,220 @@ st.set_page_config(
 )
 
 st.title("🎥 YouTube Video Summarizer")
-st.write("Summarize YouTube videos and ask questions about them.")
+st.write("Summarize videos and ask questions using AI.")
 
-# Get API key from Colab Secrets
-try:
-    api_key = userdata.get("GROQ_API_KEY")
-    client = Groq(api_key=api_key)
-except Exception:
-    st.error("Please add GROQ_API_KEY in Google Colab Secrets.")
-    st.stop()
+# Sidebar configuration
+st.sidebar.header("⚙️ Configuration")
 
-MODEL = "openai/gpt-oss-120b"
+api_key = st.sidebar.text_input(
+    "Enter your Groq API Key",
+    type="password",
+    placeholder="Paste your Groq API key here"
+)
 
-# Extract YouTube video ID
-def get_video_id(url):
-    pattern = r"(?:v=|youtu\.be/|shorts/)([a-zA-Z0-9_-]{11})"
-    match = re.search(pattern, url)
-    return match.group(1) if match else None
+st.sidebar.caption("Get your free API key from console.groq.com")
 
-# Extract YouTube transcript
-def get_transcript(video_id):
-    transcript = YouTubeTranscriptApi().fetch(video_id)
-    return " ".join([item.text for item in transcript])
-
-# Initialize session state
+# Session state
 if "transcript" not in st.session_state:
     st.session_state.transcript = ""
 
-if "chat_history" not in st.session_state:
-    st.session_state.chat_history = []
+if "summary" not in st.session_state:
+    st.session_state.summary = ""
 
-# Video input
-st.subheader("1. Add Your Video")
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+
+# Extract YouTube video ID
+def get_video_id(url):
+    pattern = (
+        r"(?:youtube\.com/(?:watch\?v=|embed/|shorts/)|"
+        r"youtu\.be/)([a-zA-Z0-9_-]{11})"
+    )
+
+    match = re.search(pattern, url)
+
+    if match:
+        return match.group(1)
+
+    return None
+
+
+# Get YouTube transcript
+def get_transcript(video_id):
+    youtube_api = YouTubeTranscriptApi()
+    transcript_data = youtube_api.fetch(video_id)
+
+    return " ".join(
+        snippet.text for snippet in transcript_data
+    )
+
+
+# Generate AI response
+def ask_groq(messages):
+    client = Groq(api_key=api_key)
+
+    response = client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        messages=messages,
+        temperature=0.3
+    )
+
+    return response.choices[0].message.content
+
+
+# Input section
+st.subheader("📹 Add Your Video")
 
 input_type = st.radio(
     "Choose input type:",
-    ["YouTube Link", "Paste Transcript"],
+    ["YouTube URL", "Paste Transcript"],
     horizontal=True
 )
 
-if input_type == "YouTube Link":
-    video_url = st.text_input("Paste YouTube URL")
-
-    if st.button("Get Transcript"):
-        video_id = get_video_id(video_url)
-
-        if video_id:
-            try:
-                with st.spinner("Getting transcript..."):
-                    st.session_state.transcript = get_transcript(video_id)
-                    st.session_state.chat_history = []
-                st.success("Transcript loaded successfully!")
-            except Exception as e:
-                st.error(f"Could not get transcript: {e}")
-        else:
-            st.error("Please enter a valid YouTube URL.")
-
+if input_type == "YouTube URL":
+    video_url = st.text_input(
+        "Paste YouTube Video Link",
+        placeholder="https://www.youtube.com/watch?v=..."
+    )
+    pasted_transcript = ""
 else:
-    pasted_text = st.text_area(
-        "Paste your video transcript here:",
+    pasted_transcript = st.text_area(
+        "Paste your video transcript here",
         height=200
     )
+    video_url = ""
 
-    if st.button("Load Transcript"):
-        if pasted_text.strip():
-            st.session_state.transcript = pasted_text
-            st.session_state.chat_history = []
-            st.success("Transcript loaded successfully!")
-        else:
-            st.warning("Please paste a transcript first.")
+# Process video
+if st.button("✨ Generate Summary", type="primary"):
 
-# Generate summary
-if st.session_state.transcript:
-    st.divider()
-    st.subheader("2. Video Summary")
+    if not api_key:
+        st.error("Please enter your Groq API key in the sidebar.")
 
-    if st.button("Generate Summary"):
+    else:
         try:
-            with st.spinner("Generating summary..."):
-                response = client.chat.completions.create(
-                    model=MODEL,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": """
-                            You are an expert video summarizer.
-                            Summarize the transcript clearly using:
-                            1. Overview
-                            2. Key Points
-                            3. Conclusion
-                            Use simple language and clear headings.
-                            """
-                        },
-                        {
-                            "role": "user",
-                            "content": st.session_state.transcript
-                        }
-                    ],
-                    temperature=0.3
-                )
+            with st.spinner("Processing your video..."):
 
-                st.session_state.summary = response.choices[0].message.content
+                if input_type == "YouTube URL":
 
-            st.success("Summary generated!")
+                    video_id = get_video_id(video_url)
 
-        except Exception as e:
-            st.error(f"Summary error: {e}")
+                    if not video_id:
+                        st.error("Please enter a valid YouTube URL.")
+                        st.stop()
 
-    if "summary" in st.session_state:
-        st.markdown(st.session_state.summary)
+                    transcript = get_transcript(video_id)
 
-    # Follow-up questions
-    st.divider()
-    st.subheader("3. Ask Questions About the Video")
+                else:
+                    transcript = pasted_transcript.strip()
 
-    question = st.text_input(
-        "Ask anything about this video:",
-        key="user_question"
-    )
+                if not transcript:
+                    st.error("No transcript found. Please try again.")
+                    st.stop()
 
-    if st.button("Ask AI"):
-        if question.strip():
-            try:
-                messages = [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Answer questions using only the video transcript. "
-                            "If the answer is not available, say so."
-                        )
-                    },
+                st.session_state.transcript = transcript[:30000]
+
+                st.session_state.messages = []
+
+                # Generate summary
+                prompt = f"""
+                You are an expert video summarizer.
+
+                Summarize the following video transcript.
+
+                Use these three sections:
+
+                ## Overview
+                Give a short overview of the video.
+
+                ## Key Points
+                List the most important points in bullet format.
+
+                ## Conclusion
+                Explain the main takeaway.
+
+                Keep the summary clear, simple and informative.
+
+                Transcript:
+                {st.session_state.transcript}
+                """
+
+                summary = ask_groq([
                     {
                         "role": "user",
-                        "content": (
-                            "Video transcript:\n"
-                            + st.session_state.transcript
-                        )
+                        "content": prompt
                     }
-                ]
-
-                messages.extend(st.session_state.chat_history)
-                messages.append({
-                    "role": "user",
-                    "content": question
-                })
-
-                with st.spinner("Thinking..."):
-                    response = client.chat.completions.create(
-                        model=MODEL,
-                        messages=messages,
-                        temperature=0.3
-                    )
-
-                answer = response.choices[0].message.content
-
-                st.session_state.chat_history.extend([
-                    {"role": "user", "content": question},
-                    {"role": "assistant", "content": answer}
                 ])
 
-                st.markdown("**Your question:** " + question)
-                st.markdown("**AI Answer:** " + answer)
+                st.session_state.summary = summary
 
-            except Exception as e:
-                st.error(f"Chat error: {e}")
-        else:
-            st.warning("Please enter a question.")
+        except Exception as e:
+            st.error(f"Something went wrong: {e}")
+
+
+# Display summary
+if st.session_state.summary:
+
+    st.divider()
+
+    st.subheader("📝 Video Summary")
+
+    st.markdown(st.session_state.summary)
+
+    st.divider()
+
+    # Follow-up questions
+    st.subheader("💬 Ask Questions About This Video")
+
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+
+    user_question = st.chat_input(
+        "Ask anything about this video..."
+    )
+
+    if user_question:
+
+        st.session_state.messages.append({
+            "role": "user",
+            "content": user_question
+        })
+
+        with st.chat_message("user"):
+            st.markdown(user_question)
+
+        with st.chat_message("assistant"):
+
+            with st.spinner("Thinking..."):
+
+                try:
+                    chat_messages = [
+                        {
+                            "role": "system",
+                            "content": (
+                                "Answer questions using only the "
+                                "following video transcript. "
+                                "If the answer is not in the transcript, "
+                                "say so clearly.\n\n"
+                                "VIDEO TRANSCRIPT:\n"
+                                + st.session_state.transcript
+                            )
+                        }
+                    ]
+
+                    chat_messages += st.session_state.messages
+
+                    answer = ask_groq(chat_messages)
+
+                    st.markdown(answer)
+
+                    st.session_state.messages.append({
+                        "role": "assistant",
+                        "content": answer
+                    })
+
+                except Exception as e:
+                    st.error(f"Error: {e}")
+                    st.session_state.messages.pop()
+
