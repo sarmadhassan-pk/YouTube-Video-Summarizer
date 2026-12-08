@@ -1,7 +1,6 @@
 import streamlit as st
 from groq import Groq
 from youtube_transcript_api import YouTubeTranscriptApi
-from google.colab import userdata
 import re
 
 # Page configuration
